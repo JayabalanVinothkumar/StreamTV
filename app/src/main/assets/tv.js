@@ -3,7 +3,7 @@
  *  - Arrow keys move a focus ring between tiles, menus and buttons
  *  - OK clicks the focused item
  *  - In the video player: OK = play/pause, Left/Right = seek,
- *    Up/Down = reach the player buttons (audio, quality, episodes…)
+ *    Up = reach the player buttons (episodes…); Down = audio language & subtitles
  *  - Back closes menus / leaves player buttons / goes back a page
  *  - Pushes the player to the highest available quality
  */
@@ -16,11 +16,9 @@
 
   // Video quality – chosen in the Stream TV menu (hold OK), saved on the TV.
   //   1080 (default) : 1080p H.264, smooth on the Chromecast
-  //   4k             : everything the site offers (4K / HEVC / Dolby Vision)
   //   720 / 480      : lower caps for slow VPN connections
   var QUALITIES = [
     { id: '1080', label: 'Full HD 1080p  (recommended)', maxH: 1080, heavy: false },
-    { id: '4k',   label: '4K / HDR  (fast internet)',   maxH: 2160, heavy: true },
     { id: '720',  label: 'HD 720p',                     maxH: 720,  heavy: false },
     { id: '480',  label: 'SD 480p  (slow connection)',  maxH: 480,  heavy: false }
   ];
@@ -91,29 +89,6 @@
     if (navigator.requestMediaKeySystemAccess) {
       var rmk = navigator.requestMediaKeySystemAccess.bind(navigator);
       navigator.requestMediaKeySystemAccess = function (ks, configs) {
-        // 4K needs the TV's hardware-protected video path (Widevine L1):
-        // ask for it first, keep the site's own request as the fallback.
-        if (Q.id === '4k' && /widevine/i.test(ks || '')) {
-          try {
-            var hw = (configs || []).map(function (c) {
-              var n = Object.assign({}, c);
-              if (n.videoCapabilities) {
-                n.videoCapabilities = n.videoCapabilities.map(function (v) {
-                  return Object.assign({}, v, { robustness: 'HW_SECURE_ALL' });
-                });
-              }
-              return n;
-            });
-            var both = hw.concat(configs || []);
-            return rmk(ks, both).then(function (acc) {
-              try {
-                var vc = acc.getConfiguration().videoCapabilities || [];
-                drmLevel = vc.length && vc[0].robustness === 'HW_SECURE_ALL' ? 'hardware (L1)' : 'software (L3)';
-              } catch (e) {}
-              return acc;
-            });
-          } catch (e) {}
-        }
         try {
           var kept = [];
           (configs || []).forEach(function (c) {
@@ -980,7 +955,7 @@
       part('target').textContent = (d >= 0 ? '⏩ +' : '⏪ −') + fmt(Math.abs(d)) + '   →  ' +
         (g.live ? (behind < 20 ? 'LIVE' : '−' + fmt(behind) + ' to live') : fmt(target));
     } else {
-      part('target').textContent = v.paused ? 'Paused' : '';
+      part('target').textContent = v.paused ? '❚❚  Paused' : '▶  Playing';
     }
   }
 
@@ -1090,10 +1065,10 @@
     if (k === 'ok') togglePlay(v);
     else if (k === 'left') seek(v, -seekStep(ev));
     else if (k === 'right') seek(v, seekStep(ev));
-    else if (k === 'down') {                // Down: quality & language menu
+    else if (k === 'down') {                // Down: audio language & subtitles
       if (pendingSeek != null) commitSeek(v);
       bar.style.display = 'none';
-      openMenu();
+      openMenu(false);
     } else {                                 // Up: the player's own buttons
       if (pendingSeek != null) commitSeek(v);
       bar.style.display = 'none';
@@ -1123,6 +1098,7 @@
       case 'ArrowUp': return 'up';
       case 'ArrowDown': return 'down';
       case 'Enter': return 'ok';
+      case 'MediaPlayPause': case 'MediaPlay': case 'MediaPause': return 'playpause';
     }
     switch (ev.keyCode) {
       case 37: return 'left';
@@ -1130,6 +1106,7 @@
       case 38: return 'up';
       case 40: return 'down';
       case 13: case 23: return 'ok';
+      case 179: case 85: case 415: case 19: return 'playpause';
     }
     return null;
   }
@@ -1146,13 +1123,24 @@
     // Typing in a search box: let left/right move the cursor and OK submit.
     if (isText(ae) && (k === 'left' || k === 'right' || k === 'ok')) return;
 
+    // Play/pause key on the remote: toggles the video and shows the timer bar.
+    if (k === 'playpause') {
+      var pv = mainVideo();
+      if (pv && !menu) {
+        stop(ev);
+        if (pendingSeek != null) commitSeek(pv);
+        togglePlay(pv);
+      }
+      return;
+    }
+
     // OK acts when released; holding it opens the Stream TV menu.
     if (k === 'ok') {
       stop(ev);
       if (!ev.repeat) { okDownAt = performance.now(); okLong = false; return; }
       if (!okLong && okDownAt && performance.now() - okDownAt > 900) {
         okLong = true;
-        openMenu();
+        openMenu(true);
       }
       return;
     }
@@ -1254,45 +1242,26 @@
     return col;
   }
 
-  // Can this TV play 4K here? Facts from the TV itself plus what the
-  // current video offers.
-  function tvCheck() {
-    var info = {};
-    try { info = JSON.parse((native && native.deviceInfo && native.deviceInfo()) || '{}'); } catch (e) {}
-    var lines = [];
-    var yes = '✓', no = '✗';
-    var wv = info.widevine || '';
-    var l1 = /L1/i.test(wv);
-    var maxH = parseInt(String(info.maxMode || '').split('x')[1], 10) || 0;
-    var dec4k = info.hevc4k || info.vp94k || info.av14k;
-    lines.push((l1 ? yes : no) + ' Protected 4K playback (Widevine ' + (wv || '?') + ')');
-    lines.push((maxH >= 2160 ? yes : no) + ' 4K screen output (' + (info.maxMode || '?') + ', now ' + (info.mode || '?') + ')');
-    lines.push((dec4k ? yes : no) + ' 4K decoder (' + ['hevc4k', 'vp94k', 'av14k'].filter(function (k) { return info[k]; })
-      .map(function (k) { return { hevc4k: 'HEVC', vp94k: 'VP9', av14k: 'AV1' }[k]; }).join(', ') + ')');
-    lines.push(((info.hdr || []).length ? yes : '–') + ' HDR: ' + ((info.hdr || []).join(', ') || 'none'));
-    if (siteQualities) {
-      lines.push('JioHotstar offers here: ' + siteQualities.map(function (o) {
-        return o.title + (o.accessory && o.accessory.action ? ' 🔒' : '');
-      }).join(', '));
-    }
-    if (offeredMaxH) lines.push('This video is available up to ' + (offeredMaxH >= 2000 ? '4K (' + offeredMaxH + 'p)' : offeredMaxH + 'p'));
-    if (drmLevel) lines.push('Protection in use: ' + drmLevel);
-    var tvOk = l1 && maxH >= 2160 && dec4k;
-    var verdict = !info.widevine ? '' :
-      tvOk ? (offeredMaxH && offeredMaxH < 2000
-        ? 'Your TV can do 4K, but JioHotstar only sends this video up to ' + offeredMaxH + 'p here.'
-        : 'Your TV can play 4K. Choose 4K / HDR to use it.')
-      : 'This TV setup cannot play protected 4K in this app.';
-    var box = document.createElement('div');
-    box.style.cssText = 'padding-left:18px;border-left:1px solid rgba(255,255,255,.12);' +
-      'font-size:12.5px;line-height:1.5;opacity:.9;width:250px';
-    box.innerHTML = '<div style="font-weight:700;font-size:17px;margin-bottom:6px">TV check (4K)</div>' +
-      lines.map(function (l) { return '<div>' + l.replace(/</g, '&lt;') + '</div>'; }).join('') +
-      (verdict ? '<div style="margin-top:6px;font-weight:600;opacity:1">' + verdict + '</div>' : '');
-    return box;
+  // Subtitles come from the video's own text tracks.
+  function textTracksOf(v) {
+    try {
+      return Array.prototype.slice.call((v && v.textTracks) || []).filter(function (t) {
+        return t.kind === 'subtitles' || t.kind === 'captions';
+      });
+    } catch (e) { return []; }
   }
 
-  function openMenu() {
+  function setSubtitle(t) {
+    closeMenu();
+    textTracksOf(mainVideo()).forEach(function (tr) {
+      try { tr.mode = tr === t ? 'showing' : 'disabled'; } catch (e) {}
+    });
+    showOsd(t ? 'Subtitles: ' + (t.label || t.language || 'on') : 'Subtitles off');
+  }
+
+  // Down while watching: audio language and subtitles.
+  // Hold OK: the same, plus video quality.
+  function openMenu(full) {
     if (menu) { closeMenu(); return; }
     menuReturn = cur;
     menu = document.createElement('div');
@@ -1308,20 +1277,20 @@
     row.style.cssText = 'display:flex;gap:22px;align-items:flex-start';
     var first = null;
 
-    // Video quality
-    var v = document.querySelector('video');
-    var qcol = menuColumn('Video quality',
-      v && v.videoHeight ? 'Now playing: ' + (v.videoHeight >= 2000 ? '4K' : v.videoHeight + 'p') : 'Used for all videos');
-    var current = getQuality();
-    QUALITIES.forEach(function (q) {
-      var b = menuButton(q.label, q.id === current.id, function () { chooseQuality(q); });
-      qcol.appendChild(b);
-      if (q.id === current.id) first = b;
-    });
-    row.appendChild(qcol);
+    // Video quality (hold OK only)
+    if (full) {
+      var qcol = menuColumn('Video quality', 'Used for all videos');
+      var current = getQuality();
+      QUALITIES.forEach(function (q) {
+        var b = menuButton(q.label, q.id === current.id, function () { chooseQuality(q); });
+        qcol.appendChild(b);
+        if (q.id === current.id) first = b;
+      });
+      row.appendChild(qcol);
+    }
 
-    // Audio language (watch pages)
     if (/\/watch(\/|$)/.test(location.pathname)) {
+      // Audio language
       var known = langInfo.list && langInfo.path === location.pathname ? langInfo.list : null;
       var langs = known || FALLBACK_LANGS;
       var lcol = menuColumn('Audio language', known ? 'Languages of this title' : 'If available for this title');
@@ -1337,12 +1306,37 @@
       });
       lcol.appendChild(grid);
       row.appendChild(lcol);
+
+      // Subtitles
+      var tracks = textTracksOf(mainVideo());
+      var scol = menuColumn('Subtitles', tracks.length ? 'Choose a language, or Off' : 'Off');
+      var sgrid = document.createElement('div');
+      sgrid.style.cssText = 'display:grid;gap:6px;min-width:180px';
+      var anyOn = tracks.some(function (t) { return t.mode === 'showing'; });
+      var off = menuButton('Off', !anyOn, function () { setSubtitle(null); });
+      sgrid.appendChild(off);
+      tracks.forEach(function (t) {
+        var sel = t.mode === 'showing';
+        var b = menuButton(t.label || (t.language || 'Subtitles').toUpperCase(), sel, function () { setSubtitle(t); });
+        sgrid.appendChild(b);
+        if (sel && !first) first = b;
+      });
+      if (!tracks.length) {
+        var none = document.createElement('div');
+        none.textContent = 'No subtitles reported for this video.';
+        none.style.cssText = 'opacity:.6;font-size:12.5px;max-width:200px;white-space:normal';
+        scol.appendChild(none);
+      }
+      scol.appendChild(sgrid);
+      row.appendChild(scol);
+      if (!first) first = off;
     }
 
-    row.appendChild(tvCheck());
     box.appendChild(row);
     var note = document.createElement('div');
-    note.textContent = 'Open this menu: hold OK, or press Down while watching  ·  BACK closes';
+    note.textContent = full
+      ? 'Hold OK: quality, audio, subtitles  ·  BACK closes'
+      : 'Audio and subtitles  ·  BACK closes';
     note.style.cssText = 'opacity:.5;font-size:12px;margin-top:12px';
     box.appendChild(note);
     menu.appendChild(box);
@@ -1396,7 +1390,7 @@
     }
     return null;
   }
-  var SITE_MATCH = { '4k': /4k|2160|uhd|ultra/i, '1080': /full\s*hd|1080/i, '720': /^hd\b|720/i, '480': /\bsd\b|480|data saver/i };
+  var SITE_MATCH = { '1080': /full\s*hd|1080/i, '720': /^hd\b|720/i, '480': /\bsd\b|480|data saver/i };
   function setSiteQuality(id) {
     if (!siteQualities) return;
     var opt = siteQualities.filter(function (o) {
@@ -1411,7 +1405,6 @@
     try { localStorage.setItem('streamtv.quality', q.id); } catch (e) {}
     clearSiteCapabilities();
     try { localStorage.setItem('streamtv.capsFor', q.id); } catch (e) {}
-    try { if (native && native.setQuality) native.setQuality(q.id); } catch (e) {}
     setSiteQuality(q.id);
     var v = document.querySelector('video');
     menu && menu.remove(); menu = null;
@@ -1443,12 +1436,6 @@
       document.addEventListener(t, function () { setTimeout(tryResume, 300); }, true);
     });
   })();
-
-  document.addEventListener('playing', function (ev) {
-    if (Q.id === '4k' && ev.target && ev.target === mainVideo()) {
-      try { if (native && native.setQuality) native.setQuality('4k'); } catch (e) {}
-    }
-  }, true);
 
   // Show the real resolution when a video starts or the quality changes
   var shownH = 0, firstHint = true;
@@ -1610,7 +1597,7 @@
     return true;
   };
 
-  tv.openMenu = function () { openMenu(); };
+  tv.openMenu = function () { openMenu(true); };
 
   tv.media = function (cmd) {
     var v = mainVideo() || document.querySelector('video');
