@@ -230,8 +230,40 @@
   ring.style.cssText =
     'position:fixed;pointer-events:none;z-index:2147483647;display:none;box-sizing:border-box;' +
     'border:2.5px solid rgba(255,255,255,.95);border-radius:8px;' +
-    'box-shadow:0 0 0 1px rgba(0,0,0,.35),0 10px 28px rgba(0,0,0,.55);' +
-    'transition:left .14s ease-out,top .14s ease-out,width .14s ease-out,height .14s ease-out,border-radius .14s;';
+    'overflow:hidden;' +
+    'box-shadow:0 0 0 1px rgba(0,0,0,.35),0 0 26px 4px rgba(138,123,255,.7),0 18px 40px rgba(0,0,0,.6);' +
+    'transition:left .18s cubic-bezier(.22,1,.36,1),top .18s cubic-bezier(.22,1,.36,1),' +
+    'width .18s cubic-bezier(.22,1,.36,1),height .18s cubic-bezier(.22,1,.36,1),border-radius .14s;';
+
+  // A band of light that crosses the ring each time the focus moves.
+  var sheen = document.createElement('div');
+  sheen.style.cssText =
+    'position:absolute;top:0;bottom:0;left:0;width:35%;opacity:0;' +
+    'background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);';
+  ring.appendChild(sheen);
+
+  /* Motion uses only transform and opacity, so it stays smooth on the Chromecast. */
+  var SPRING = 'cubic-bezier(.22,1,.36,1)';
+  var calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  function motion(el, frames, opts) {
+    if (calm || !el || !el.animate) return;
+    try { el.animate(frames, opts); } catch (x) {}
+  }
+  function sweep() {
+    motion(sheen, [
+      { opacity: 1, transform: 'translateX(-120%) skewX(-18deg)' },
+      { opacity: 1, transform: 'translateX(340%) skewX(-18deg)' }
+    ], { duration: 600, delay: 100, easing: 'ease-out' });
+  }
+  // Nothing further that way: the ring gives a small nudge.
+  function nudge(dir) {
+    motion(ring, [
+      { transform: 'translateX(0)' },
+      { transform: 'translateX(' + (dir === 'right' ? 12 : -12) + 'px)' },
+      { transform: 'translateX(0)' }
+    ], { duration: 240, easing: 'ease-out' });
+  }
+  var travel = null;       // direction of the last move, for the tilt
 
   var osd = document.createElement('div');
   osd.style.cssText =
@@ -268,6 +300,7 @@
 
   // Lift the focused tile a little (like the Google TV home screen).
   var lifted = null, liftedStyle = null;
+  var LIFT = 'translateY(-4px) scale(1.09)';
   function lift(e) {
     if (lifted === e) return;
     drop();
@@ -278,8 +311,16 @@
     if (e.closest && e.closest('nav,[role=dialog]')) return;
     lifted = e;
     liftedStyle = { t: e.style.transform, tr: e.style.transition, z: e.style.zIndex, p: e.style.position };
-    e.style.transition = (e.style.transition ? e.style.transition + ',' : '') + 'transform .15s ease-out';
-    e.style.transform = 'scale(1.06)';
+    e.style.transition = (e.style.transition ? e.style.transition + ',' : '') + 'transform .28s ' + SPRING;
+    e.style.transform = LIFT;
+    if (travel === 'left' || travel === 'right') {
+      var turn = travel === 'right' ? 12 : -12;
+      motion(e, [
+        { transform: 'perspective(800px) translateY(0) scale(1) rotateY(0deg)' },
+        { transform: 'perspective(800px) ' + LIFT + ' rotateY(' + turn + 'deg)', offset: 0.45 },
+        { transform: 'perspective(800px) ' + LIFT + ' rotateY(0deg)' }
+      ], { duration: 340, easing: SPRING });
+    }
     if (getComputedStyle(e).position === 'static') e.style.position = 'relative';
     e.style.zIndex = '3';
   }
@@ -568,6 +609,8 @@
   function setFocus(e, dir) {
     cur = e;
     autoFocused = false;
+    travel = dir;
+    if (dir) sweep();
     if (dir) lastByPath[location.pathname] = e;   // only titles the user moved to
     ringHidden = false;
     try {
@@ -731,6 +774,7 @@
     if (!best && far && !horiz && regionOf(far) !== regionOf(cur)) far = null;
     best = best || far;
     if (best) { setFocus(best, dir); return; }
+    if (horiz) nudge(dir);
 
     // Nothing that way: scroll to load more rows, then try again once.
     if (!retried && (dir === 'down' || dir === 'up')) {
@@ -1229,12 +1273,37 @@
     return b;
   }
 
+  var ICONS = {
+    'Video quality': '<rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 22h8"/>' +
+      '<path data-m="pulse" d="M10 8l6 3-6 3z" fill="currentColor"/>',
+    'Audio language': '<path data-m="bar" d="M4 20V6"/><path data-m="bar" d="M9 20V4"/>' +
+      '<path data-m="bar" d="M14 20V8"/><path data-m="bar" d="M19 20V5"/>',
+    'Subtitles': '<rect x="2" y="4" width="20" height="16" rx="3"/>' +
+      '<path data-m="line" d="M6 12h12"/><path data-m="line" d="M6 16h8"/>'
+  };
+  function menuIcon(name) {
+    var span = document.createElement('span');
+    span.style.cssText = 'display:inline-block;width:24px;height:24px;color:#b9adff';
+    span.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ' +
+      'stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (ICONS[name] || '') + '</svg>';
+    Array.prototype.forEach.call(span.querySelectorAll('[data-m]'), function (el, i) {
+      var kind = el.getAttribute('data-m');
+      el.style.transformOrigin = kind === 'bar' ? '0 20px' : kind === 'pulse' ? '13px 11px' : '6px 0';
+      var frames = kind === 'bar' ? [{ transform: 'scaleY(.3)' }, { transform: 'scaleY(1)' }]
+        : kind === 'pulse' ? [{ transform: 'scale(.8)' }, { transform: 'scale(1.25)' }]
+        : [{ transform: 'scaleX(.35)' }, { transform: 'scaleX(1)' }];
+      motion(el, frames, { duration: 600, delay: i * -230, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' });
+    });
+    return span;
+  }
+
   function menuColumn(title, subtitle) {
     var col = document.createElement('div');
     col.style.cssText = 'min-width:210px;padding:0 4px;display:grid;gap:6px;align-content:start';
     var h = document.createElement('div');
-    h.textContent = title;
-    h.style.cssText = 'font-weight:700;font-size:17px';
+    h.style.cssText = 'display:flex;align-items:center;gap:8px;font-weight:700;font-size:17px';
+    h.appendChild(menuIcon(title));
+    h.appendChild(document.createTextNode(title));
     var sub = document.createElement('div');
     sub.textContent = subtitle;
     sub.style.cssText = 'opacity:.6;font-size:12.5px;margin:-4px 0 2px';
@@ -1269,9 +1338,14 @@
     menu.setAttribute('aria-modal', 'true');
     menu.style.cssText =
       'position:fixed;inset:0;z-index:2147483646;background:rgba(0,0,0,.6);display:flex;' +
-      'align-items:center;justify-content:center;font:500 16px/1.3 system-ui,sans-serif;color:#fff';
+      'align-items:center;justify-content:center;overflow:hidden;font:500 16px/1.3 system-ui,sans-serif;color:#fff';
+    var glow = document.createElement('div');
+    glow.style.cssText = 'position:absolute;inset:-15%;pointer-events:none;background:' +
+      'radial-gradient(circle at 28% 35%,rgba(125,95,255,.38),transparent 34%),' +
+      'radial-gradient(circle at 74% 68%,rgba(255,159,100,.24),transparent 32%)';
+    menu.appendChild(glow);
     var box = document.createElement('div');
-    box.style.cssText = 'background:rgba(22,24,31,.97);border-radius:16px;padding:18px 20px 14px;' +
+    box.style.cssText = 'position:relative;background:rgba(22,24,31,.97);border-radius:16px;padding:18px 20px 14px;' +
       'box-shadow:0 10px 40px rgba(0,0,0,.6);max-width:96vw;max-height:94vh;overflow:auto';
     var row = document.createElement('div');
     row.style.cssText = 'display:flex;gap:22px;align-items:flex-start';
@@ -1342,6 +1416,15 @@
     menu.appendChild(box);
     menu.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeMenu(); });
     document.body.appendChild(menu);
+    motion(box, [
+      { opacity: 0.3, transform: 'translateY(36px) scale(.93)' },
+      { opacity: 1, transform: 'none' }
+    ], { duration: 320, easing: SPRING });
+    // The glow stays still over a playing video, to leave the decoder alone.
+    if (!mainVideo()) {
+      motion(glow, [{ transform: 'translate(-4%,-2%)' }, { transform: 'translate(4%,3%)' }],
+        { duration: 9000, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' });
+    }
     dirty = true;
     setTimeout(function () { if (first) setFocus(first, null); }, 30);
   }
