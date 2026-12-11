@@ -1007,10 +1007,15 @@
     showBar(v, false);
   }
 
+  // Tap Left/Right: 10 s (unchanged). Hold: jumps of 45 s, one every
+  // 0.35 s while the button stays down, so it is easy to stop where you want.
+  var HOLD_STEP = 45, HOLD_EVERY = 350, lastHoldStep = 0;
   function seekStep(ev) {
-    if (!ev || !ev.repeat) { holdStart = performance.now(); return 10; }
-    var held = (performance.now() - holdStart) / 1000;
-    return held > 6 ? 300 : held > 3 ? 120 : held > 1.2 ? 60 : 30;   // speeds up while held
+    if (!ev || !ev.repeat) { holdStart = performance.now(); lastHoldStep = 0; return 10; }
+    var now = performance.now();
+    if (now - lastHoldStep < HOLD_EVERY) return 0;
+    lastHoldStep = now;
+    return HOLD_STEP;
   }
 
   function togglePlay(v) {

@@ -12,7 +12,7 @@ jiohotstar.com and adds TV remote navigation on top of the real website.
 | Browsing | Back | Close a pop-up / go back a page (press twice on home to exit) |
 | Search box | Left/Right, OK | Move the cursor, search; Up/Down leaves the box |
 | Video | OK or Play/Pause key | Play / pause; the bar shows the timer |
-| Video | Left / Right | Seek with a preview on the bottom bar (tap = 10 s, hold to speed up); OK jumps now, Back cancels |
+| Video | Left / Right | Seek with a preview on the bottom bar (tap = 10 s, hold = 45 s jumps); OK jumps now, Back cancels |
 | Video | Down | Audio language and subtitles |
 | Video | Up | The player's own buttons (episodes); Back returns |
 | Anywhere | Hold OK | VJ menu: video quality (1080p, 720p, 480p), audio language, subtitles |
