@@ -19,16 +19,30 @@
   //   720 / 480      : lower caps for slow VPN connections
   var QUALITIES = [
     { id: '1080', label: 'Full HD 1080p  (recommended)', maxH: 1080, heavy: false },
-    { id: '720',  label: 'HD 720p',                     maxH: 720,  heavy: false },
-    { id: '480',  label: 'SD 480p  (slow connection)',  maxH: 480,  heavy: false }
+    { id: '720',  label: 'HD 720p  (slow connection)',  maxH: 720,  heavy: false }
   ];
   function getQuality() {
     var id = '1080';
     try { id = localStorage.getItem('streamtv.quality') || '1080'; } catch (e) {}
+    if (id === '480') id = '720';          // 720p is the minimum now
     for (var i = 0; i < QUALITIES.length; i++) if (QUALITIES[i].id === id) return QUALITIES[i];
     return QUALITIES[0];
   }
   var Q = getQuality();
+
+  // Start sharp: the player remembers the slowest recent connection speed
+  // ("historical-bandwidth") and starts low because of it, and JioHotstar may
+  // have a saved low quality (SD / data saver). Both are cleared on start.
+  try {
+    localStorage.removeItem('historical-bandwidth');
+    for (var qi = localStorage.length - 1; qi >= 0; qi--) {
+      var qk = localStorage.key(qi);
+      if (qk && qk.indexOf('__VIDEO_PREFERENCE_VIDEO_QUALITY') === 0 &&
+          /\bsd\b|data ?saver|low|480|360|240/i.test(localStorage.getItem(qk) || '')) {
+        localStorage.removeItem(qk);
+      }
+    }
+  } catch (e) {}
 
   // JioHotstar remembers what it thinks this device can play
   // ("_watch_cached_capabilities") and asks its servers for streams to match.
@@ -75,13 +89,43 @@
     var mc = navigator.mediaCapabilities;
     if (mc && mc.decodingInfo) {
       var di = mc.decodingInfo.bind(mc);
+      // Minimum picture quality: versions of the stream below 720p are
+      // hidden from the player, so it starts at 720p or better and never
+      // drops lower. (Not when 480p was chosen on purpose.) The player asks
+      // about all versions at once, so low ones are answered a moment later:
+      // if no 720p+ version turned up, they are allowed after all, so a title
+      // that only exists in SD still plays.
+      var MIN_H = 720;          // never stream below 720p when the title has 720p or more
+      var sawGood = 0;          // a usable 720p+ version was seen in this title's check
+      var highChecks = [];      // the TV's answers for the 720p+ versions (can be slow)
+      var lastAsk = 0;          // the player asks in one burst per title
+      var no = function (cfg) {
+        return { supported: false, smooth: false, powerEfficient: false, keySystemAccess: null, configuration: cfg };
+      };
       mc.decodingInfo = function (cfg) {
         try { if (cfg && cfg.video && cfg.video.height > offeredMaxH) offeredMaxH = cfg.video.height; } catch (e) {}
-        if (heavyCfg(cfg)) {
-          return Promise.resolve({ supported: false, smooth: false, powerEfficient: false,
-                                   keySystemAccess: null, configuration: cfg });
+        if (heavyCfg(cfg)) return Promise.resolve(no(cfg));
+        var h = cfg && cfg.video && cfg.video.height || 0;
+        var now = performance.now();
+        if (now - lastAsk > 1500) { sawGood = 0; highChecks = []; }  // a new title: start fresh
+        lastAsk = now;
+        if (MIN_H && h && h < MIN_H) {
+          // Answer low versions only after the TV has answered for every
+          // 720p+ version: if one of those plays, the low ones are refused.
+          return new Promise(function (resolve) {
+            setTimeout(function () {
+              Promise.all(highChecks.slice()).then(function () {
+                if (sawGood) resolve(no(cfg));
+                else di(cfg).then(resolve, function () { resolve(no(cfg)); });
+              });
+            }, 250);
+          });
         }
-        return di(cfg);
+        var p = di(cfg);
+        if (MIN_H && h >= MIN_H) {
+          highChecks.push(p.then(function (r) { if (r && r.supported) sawGood = 1; }, function () {}));
+        }
+        return p;
       };
     }
   } catch (e) {}
@@ -1395,7 +1439,7 @@
     }
     return null;
   }
-  var SITE_MATCH = { '1080': /full\s*hd|1080/i, '720': /^hd\b|720/i, '480': /\bsd\b|480|data saver/i };
+  var SITE_MATCH = { '1080': /full\s*hd|1080/i, '720': /^hd\b|720/i };
   function setSiteQuality(id) {
     if (!siteQualities) return;
     var opt = siteQualities.filter(function (o) {
