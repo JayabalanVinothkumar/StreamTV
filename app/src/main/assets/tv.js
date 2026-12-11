@@ -34,6 +34,13 @@
   // ("historical-bandwidth") and starts low because of it, and JioHotstar may
   // have a saved low quality (SD / data saver). Both are cleared on start.
   try {
+    for (var mi = localStorage.length - 1; mi >= 0; mi--) {
+      var mk = localStorage.key(mi);
+      if (mk && (mk.indexOf('__AUTOPLAY_VIDEO_PREFERENCE_MUTE') === 0 ||
+                 mk.indexOf('__VIDEO_PREFERENCE_VOLUME') === 0)) localStorage.removeItem(mk);
+    }
+  } catch (e) {}
+  try {
     localStorage.removeItem('historical-bandwidth');
     for (var qi = localStorage.length - 1; qi >= 0; qi--) {
       var qk = localStorage.key(qi);
@@ -816,7 +823,9 @@
     t.dispatchEvent(new MouseEvent('click', o));
   }
 
+  var lastUserClick = 0;
   function activate(e) {
+    lastUserClick = performance.now();
     if (isText(e)) { e.focus(); try { e.click(); } catch (x) {} return; }
     var t = clickTarget(e);
     var before = location.href, mutated = false;
@@ -1124,6 +1133,35 @@
       enterControls(v, k);
     }
   }
+
+  // Sound on: JioHotstar plays ads muted and sometimes leaves the video
+  // muted afterwards, and its "Unmute" button can't be reached with the
+  // remote. Muted videos are unmuted automatically – unless you muted it
+  // yourself with the player's own button.
+  var userMuted = new WeakSet(), unmuteTries = new WeakMap();
+  function ensureSound(v) {
+    if (!v || v.tagName !== 'VIDEO' || userMuted.has(v)) return;
+    if (v !== mainVideo()) return;
+    if (!v.muted && v.volume > 0.05) return;
+    var n = unmuteTries.get(v) || 0;
+    if (n >= 30) return;                       // never fight the site endlessly
+    unmuteTries.set(v, n + 1);
+    try {
+      v.muted = false;
+      if (v.volume < 0.05) v.volume = 1;
+    } catch (e) {}
+  }
+  ['playing', 'loadeddata', 'canplay'].forEach(function (t) {
+    document.addEventListener(t, function (ev) { setTimeout(function () { ensureSound(ev.target); }, 30); }, true);
+  });
+  document.addEventListener('volumechange', function (ev) {
+    var v = ev.target;
+    if (!v || v.tagName !== 'VIDEO') return;
+    if (v.muted && lastUserClick && performance.now() - lastUserClick < 1500) { userMuted.add(v); return; }   // your choice
+    if (!v.muted) userMuted.delete(v);
+    setTimeout(function () { ensureSound(v); }, 60);
+  }, true);
+  setInterval(function () { var v = mainVideo(); if (v && !v.paused) ensureSound(v); }, 2000);
 
   // keep the TV awake only while something is playing
   function reportPlaying() {
